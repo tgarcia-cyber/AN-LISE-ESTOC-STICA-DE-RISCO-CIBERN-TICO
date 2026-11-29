@@ -1,0 +1,192 @@
+import numpy as np
+import networkx as nx
+import matplotlib.pyplot as plt
+
+# ==============================================================================
+# 1. TOPOLOGIA DA REDE CORPORATIVA (GRAFO DE COMPUTADORES E SERVIDORES)
+# ==============================================================================
+np.random.seed(42)
+
+N_NOS = 60  # Total de máquinas na rede corporativa
+# Grafo livre de escala (Barabási-Albert): simula redes reais com servidores centrais (hubs)
+G = nx.barabasi_albert_graph(n=N_NOS, m=2, seed=42)
+
+# Define o nó 0 como o Servidor Crítico (Banco de Dados / Core da empresa)
+SERVIDOR_CRITICO = 0
+# Define um computador periférico de usuário comum como paciente zero da infecção
+PACIENTE_ZERO = N_NOS - 1
+
+# Parâmetros estocásticos do malware
+TAXA_INFECCAO = 0.35   # Beta: taxa de propagação por conexão ativa (por minuto)
+TAXA_CONTENCAO = 0.08  # Gamma: taxa de resposta/isolamento pelo SOC (por minuto)
+TEMPO_MAX = 25.0       # Janela de simulação em minutos
+
+# ==============================================================================
+# 2. ALGORITMO DE GILLESPIE EXATO EM REDES COMPLEXAS (CADEIA DE MARKOV)
+# ==============================================================================
+def simular_gillespie_rede(grafo, paciente_zero, nos_bloqueados=None):
+    if nos_bloqueados is None:
+        nos_bloqueados = set()
+        
+    # Estados: 0 = Suscetível, 1 = Infectado, 2 = Isolado/Contido
+    estados = {n: 0 for n in grafo.nodes()}
+    for b in nos_bloqueados:
+        estados[b] = 2
+        
+    if estados[paciente_zero] == 0:
+        estados[paciente_zero] = 1
+        
+    t = 0.0
+    historico_t = [t]
+    historico_inf = [sum(1 for v in estados.values() if v == 1)]
+    tempo_atingiu_critico = None
+    
+    while t < TEMPO_MAX:
+        infectados = [n for n, s in estados.items() if s == 1]
+        if not infectados:
+            break
+            
+        # Lista todas as arestas ativas de contágio (Infectado -> Suscetível)
+        arestas_contagio = []
+        for u in infectados:
+            for v in grafo.neighbors(u):
+                if estados[v] == 0:
+                    arestas_contagio.append(v)
+                    
+        # Propensões totais do sistema (taxas de transição de Markov)
+        prop_infeccao = TAXA_INFECCAO * len(arestas_contagio)
+        prop_contencao = TAXA_CONTENCAO * len(infectados)
+        prop_total = prop_infeccao + prop_contencao
+        
+        if prop_total == 0:
+            break
+            
+        # Sorteia o intervalo de tempo até o próximo evento (distribuição exponencial)
+        r1 = np.random.random()
+        dt = -np.log(r1) / prop_total
+        t += dt
+        
+        if t > TEMPO_MAX:
+            break
+            
+        # Sorteia qual evento ocorre (infecção de novo nó ou isolamento de nó infectado)
+        r2 = np.random.random() * prop_total
+        if r2 < prop_infeccao:
+            # Escolhe aleatoriamente uma das conexões vulneráveis para infectar
+            alvo = arestas_contagio[np.random.randint(len(arestas_contagio))]
+            estados[alvo] = 1
+            if alvo == SERVIDOR_CRITICO and tempo_atingiu_critico is None:
+                tempo_atingiu_critico = t
+        else:
+            # Equipe de defesa isola uma máquina infectada
+            isolado = infectados[np.random.randint(len(infectados))]
+            estados[isolado] = 2
+            
+        historico_t.append(t)
+        historico_inf.append(sum(1 for v in estados.values() if v == 1))
+        
+    return np.array(historico_t), np.array(historico_inf), tempo_atingiu_critico
+
+# ==============================================================================
+# 3. SIMULAÇÃO DE MONTE CARLO (1.000 TRAJETÓRIAS ESTOCÁSTICAS)
+# ==============================================================================
+N_SIMULACOES = 1000
+grade_tempo = np.linspace(0, TEMPO_MAX, 200)
+
+# Cenário A: Rede sem defesa preventiva
+matriz_sem_defesa = np.zeros((N_SIMULACOES, len(grade_tempo)))
+tempos_critico_sem = []
+
+for i in range(N_SIMULACOES):
+    ts, infs, t_crit = simular_gillespie_rede(G, PACIENTE_ZERO)
+    # Interpola a trajetória estocástica para uma grade temporal regular
+    matriz_sem_defesa[i] = np.interp(grade_tempo, ts, infs)
+    if t_crit is not None:
+        tempos_critico_sem.append(t_crit)
+
+# Cenário B: Defesa via Centralidade de Intermediação (Isolamento preventivo de 3 hubs)
+centralidade = nx.betweenness_centrality(G)
+# Remove o próprio servidor crítico e o paciente zero dos candidatos a bloqueio
+candidatos = [n for n in sorted(centralidade, key=centralidade.get, reverse=True)
+              if n not in (SERVIDOR_CRITICO, PACIENTE_ZERO)]
+hubs_isolados = set(candidatos[:3])
+
+matriz_com_defesa = np.zeros((N_SIMULACOES, len(grade_tempo)))
+tempos_critico_com = []
+
+for i in range(N_SIMULACOES):
+    ts, infs, t_crit = simular_gillespie_rede(G, PACIENTE_ZERO, nos_bloqueados=hubs_isolados)
+    matriz_com_defesa[i] = np.interp(grade_tempo, ts, infs)
+    if t_crit is not None:
+        tempos_critico_com.append(t_crit)
+
+prob_risco_sem = (len(tempos_critico_sem) / N_SIMULACOES) * 100
+prob_risco_com = (len(tempos_critico_com) / N_SIMULACOES) * 100
+
+print("=== ANÁLISE ESTOCÁSTICA DE RISCO CIBERNÉTICO ===")
+print(f"Probabilidade de comprometimento do Servidor Crítico (Sem defesa): {prob_risco_sem:.1f}%")
+print(f"Probabilidade de comprometimento do Servidor Crítico (Com isolamento de hubs): {prob_risco_com:.1f}%")
+
+# ==============================================================================
+# 4. VISUALIZAÇÃO CIENTÍFICA (4 GRÁFICOS PARA O GITHUB)
+# ==============================================================================
+fig, axes = plt.subplots(2, 2, figsize=(16, 10))
+
+# Gráfico 1: Topologia da Rede Corporativa e Identificação de Hubs
+ax1 = axes[0, 0]
+pos = nx.spring_layout(G, seed=42)
+cores_nos = []
+for n in G.nodes():
+    if n == SERVIDOR_CRITICO:
+        cores_nos.append('#dd2222')  # Vermelho: Servidor Crítico
+    elif n == PACIENTE_ZERO:
+        cores_nos.append('#ff9900')  # Laranja: Origem do Malware
+    elif n in hubs_isolados:
+        cores_nos.append('#00aa55')  # Verde: Hubs protegidos/segmentados
+    else:
+        cores_nos.append('#4488cc')  # Azul: Estações comuns
+
+nx.draw_networkx_edges(G, pos, ax=ax1, alpha=0.25)
+nx.draw_networkx_nodes(G, pos, ax=ax1, node_color=cores_nos, node_size=120)
+ax1.set_title("Topologia da Rede Corporativa e Segmentação de Hubs")
+ax1.axis('off')
+
+# Gráfico 2: Trajetórias Estocásticas Individuais vs. Média do Ensemble
+ax2 = axes[0, 1]
+for i in range(25):
+    ax2.plot(grade_tempo, matriz_sem_defesa[i], color='#4488cc', alpha=0.18, lw=1)
+media_sem = matriz_sem_defesa.mean(axis=0)
+std_sem = matriz_sem_defesa.std(axis=0)
+ax2.plot(grade_tempo, media_sem, color='#003388', lw=2.5, label='Média do Ensemble')
+ax2.fill_between(grade_tempo, np.maximum(0, media_sem - std_sem), media_sem + std_sem,
+                 color='#4488cc', alpha=0.2, label='Desvio Padrão (Flutuação)')
+ax2.set_title("Dinâmica Estocástica de Infecção (Algoritmo de Gillespie)")
+ax2.set_xlabel("Tempo (minutos)")
+ax2.set_ylabel("Máquinas Infectadas")
+ax2.legend()
+ax2.grid(True, alpha=0.3)
+
+# Gráfico 3: Distribuição de Probabilidade do Tempo de Chegada ao Servidor Crítico
+ax3 = axes[1, 0]
+ax3.hist(tempos_critico_sem, bins=25, alpha=0.6, color='#dd2222', density=True, label='Sem Segmentação')
+if tempos_critico_com:
+    ax3.hist(tempos_critico_com, bins=25, alpha=0.6, color='#00aa55', density=True, label='Com Segmentação de Hubs')
+ax3.set_title("Densidade de Probabilidade do Tempo até Comprometimento Crítico")
+ax3.set_xlabel("Tempo de Chegada ao Servidor (minutos)")
+ax3.set_ylabel("Densidade de Probabilidade")
+ax3.legend()
+ax3.grid(True, alpha=0.3)
+
+# Gráfico 4: Comparação de Contenção (Média de Máquinas Comprometidas)
+ax4 = axes[1, 1]
+media_com = matriz_com_defesa.mean(axis=0)
+ax4.plot(grade_tempo, media_sem, color='#dd2222', lw=2.5, label=f'Rede Aberta (Risco Crítico: {prob_risco_sem:.1f}%)')
+ax4.plot(grade_tempo, media_com, color='#00aa55', lw=2.5, label=f'Hubs Isolados (Risco Crítico: {prob_risco_com:.1f}%)')
+ax4.set_title("Impacto da Estratégia de Defesa na Contenção do Malware")
+ax4.set_xlabel("Tempo (minutos)")
+ax4.set_ylabel("Média de Máquinas Infectadas")
+ax4.legend()
+ax4.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.show()
